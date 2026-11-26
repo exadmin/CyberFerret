@@ -17,6 +17,8 @@ type signature struct {
 	// expression carries the (?is) flags, so it matches case-insensitively and its dot spans
 	// newlines.
 	expression *regexp.Regexp
+	// valueGroup is the index of the named value capture, or zero for the full match.
+	valueGroup int
 	// excludedExtensions holds lowercase extensions without the leading dot. A file whose
 	// extension is present is never matched against expression.
 	excludedExtensions map[string]struct{}
@@ -145,6 +147,7 @@ func loadDictionary(plaintext []byte, output *lineOutput) (dictionary, error) {
 		result.signatures = append(result.signatures, signature{
 			key:                spec.key,
 			expression:         compiled,
+			valueGroup:         max(0, compiled.SubexpIndex("value")),
 			excludedExtensions: exclusions[spec.key],
 		})
 	}

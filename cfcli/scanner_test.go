@@ -381,6 +381,72 @@ func TestScanFilesWithExclusionsSuppressesOnlyExactFileMatch(t *testing.T) {
 	}
 }
 
+func TestScanFilesNamedValueCapturePreservesGrandReportExclusions(t *testing.T) {
+	root := t.TempDir()
+	file := writeTestFile(t, root, "tokens.txt", "tag:\nlegacy!\ntag:\ncurrent!")
+	exclusions := exclusionSet{textHashesByFileHash: map[string]map[string]struct{}{
+		testSHA256("tokens.txt"): {testSHA256("tag:\nlegacy!"): {}, testSHA256("current"): {}},
+	}}
+	var stdout bytes.Buffer
+	output := newLineOutput(&stdout)
+	loaded, err := loadDictionary([]byte(`TOKEN(regexp)=(tag:)\\n(?P<value>[a-z]+)!`), output)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := scanFilesWithExclusions(root, []string{file}, loaded, modeJSON, exclusions, output, output)
+	if err != nil || result.found || result.scannedCount != 1 {
+		t.Fatalf("scan result = %#v, error = %v, want no finding and one scanned file", result, err)
+	}
+	want := `JSON: {"type":"excluded","key":"TOKEN","found":"legacy","line":2,"file":"tokens.txt"}` + "\n" +
+		`JSON: {"type":"excluded","key":"TOKEN","found":"current","line":4,"file":"tokens.txt"}` + "\n"
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
+func TestScanFilesUsesFullMatchWhenNamedValueCaptureIsEmptyOrAbsent(t *testing.T) {
+	root := t.TempDir()
+	file := writeTestFile(t, root, "tokens.txt", "tag: fallback")
+	var stdout bytes.Buffer
+	output := newLineOutput(&stdout)
+	loaded, err := loadDictionary([]byte(`TOKEN(regexp)=tag:(?P<value>[a-z]*)|fallback`), output)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := scanFiles(root, []string{file}, loaded, modeJSON, output, output)
+	if err != nil || !result.found || result.scannedCount != 1 {
+		t.Fatalf("scan result = %#v, error = %v, want findings in one scanned file", result, err)
+	}
+	want := `JSON: {"type":"found","key":"TOKEN","found":"tag:","line":1,"file":"tokens.txt"}` + "\n" +
+		`JSON: {"type":"found","key":"TOKEN","found":"fallback","line":1,"file":"tokens.txt"}` + "\n"
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
+func TestScanFilesCountsCRLFOnceWhenNamedValueCaptureStartsAtLF(t *testing.T) {
+	root := t.TempDir()
+	file := writeTestFile(t, root, "tokens.txt", "\r\nSECRET")
+	var stdout bytes.Buffer
+	output := newLineOutput(&stdout)
+	loaded, err := loadDictionary([]byte(`TOKEN(regexp)=(?:\\r)?(?P<value>\\n|SECRET)`), output)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := scanFiles(root, []string{file}, loaded, modeJSON, output, output)
+	if err != nil || !result.found || result.scannedCount != 1 {
+		t.Fatalf("scan result = %#v, error = %v, want findings in one scanned file", result, err)
+	}
+	want := `JSON: {"type":"found","key":"TOKEN","found":"\n","line":1,"file":"tokens.txt"}` + "\n" +
+		`JSON: {"type":"found","key":"TOKEN","found":"SECRET","line":2,"file":"tokens.txt"}` + "\n"
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
 // Quick mode reports nothing about the exclusions it applies: neither a skipped
 // path nor a suppressed match produces an event. It walks past both and stops at
 // the first match the grand report leaves alone.

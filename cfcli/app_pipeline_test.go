@@ -222,6 +222,40 @@ func TestRunWithDependenciesAppliesGrandReportExclusions(t *testing.T) {
 	}
 }
 
+func TestRunWithDependenciesUsesNamedValueCaptureForEmailFindings(t *testing.T) {
+	root := initRepository(t)
+	writeTestFile(t, root, "notifications.md", "`Allowed@Example.test`\r\n"+
+		"allowed@example.test\r\nallowed@example.test\n"+
+		"allowed@example.test.example\nallowed@example.test-extra\n"+
+		"report@example.test")
+	dependencies := testAppDependencies(t, `EMAIL(regexp)=(?P<value>\\b[A-Z0-9._+\\[\\]-]+@example\\.test)(?:$|[^A-Z0-9_.-])`+"\n"+
+		"EMAIL-1(allowed)=allowed@example.test\n", "test-password")
+	for _, mode := range []scanMode{modeJSON, modeQuick} {
+		t.Run(string(mode), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			exitCode := runWithDependencies(context.Background(), []string{"--mode=" + string(mode), root}, &stdout, &stderr, dependencies)
+			if exitCode != exitFindings || stderr.Len() != 0 {
+				t.Fatalf("exit code = %d, stderr = %q, want %d and empty stderr", exitCode, stderr.String(), exitFindings)
+			}
+			var events []string
+			for _, line := range strings.Split(stdout.String(), "\n") {
+				if strings.HasPrefix(line, "JSON: ") {
+					events = append(events, line)
+				}
+			}
+			want := `JSON: {"type":"found","key":"EMAIL","found":"report@example.test","line":6,"file":"notifications.md"}`
+			if mode == modeJSON {
+				want = `JSON: {"type":"allowed","key":"EMAIL","found":"Allowed@Example.test","line":1,"file":"notifications.md"}` + "\n" +
+					`JSON: {"type":"allowed","key":"EMAIL","found":"allowed@example.test","line":2,"file":"notifications.md"}` + "\n" +
+					`JSON: {"type":"allowed","key":"EMAIL","found":"allowed@example.test","line":3,"file":"notifications.md"}` + "\n" + want
+			}
+			if got := strings.Join(events, "\n"); got != want {
+				t.Fatalf("JSON events = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestRunWithDependenciesEnablesVerboseListOutput(t *testing.T) {
 	root := initRepository(t)
 	writeTestFile(t, root, "safe.txt", "safe")

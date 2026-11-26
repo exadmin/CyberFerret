@@ -15,7 +15,7 @@ const maxFindingsPerSignaturePerFile = 5
 // finding is the JSON event carrying one signature match.
 //
 // Type is found, allowed, or excluded, and only a found event makes the scan
-// report a failure. Line is the 1-based line holding the match, and File is
+// report a failure. Line is the 1-based line where Found starts, and File is
 // relative to the scan root with / separators.
 type finding struct {
 	Type  string `json:"type"`
@@ -198,7 +198,11 @@ func scanFilesConfigured(
 			}
 			lineCursor := 0
 			line := 1
-			matches := currentSignature.expression.FindAllIndex(content, matchLimit)
+			findMatches := currentSignature.expression.FindAllIndex
+			if currentSignature.valueGroup > 0 {
+				findMatches = currentSignature.expression.FindAllSubmatchIndex
+			}
+			matches := findMatches(content, matchLimit)
 			for matchIndex := 0; ; matchIndex++ {
 				if matchIndex == len(matches) {
 					if len(matches) < matchLimit {
@@ -207,15 +211,22 @@ func scanFilesConfigured(
 					// Keep the original input so anchors and word boundaries retain their meaning.
 					// Grow only when earlier matches were suppressed.
 					matchLimit *= 2
-					matches = currentSignature.expression.FindAllIndex(content, matchLimit)
+					matches = findMatches(content, matchLimit)
 					if matchIndex == len(matches) {
 						break
 					}
 				}
 				match := matches[matchIndex]
-				lineCursor, line = lineAt(content, match[0], lineCursor, line)
-				exact := string(content[match[0]:match[1]])
-				if exclusions.excludesMatch(relativePath, exact) {
+				valueStart, valueEnd := match[0], match[1]
+				if index := 2 * currentSignature.valueGroup; index > 0 && match[index] >= 0 && match[index] < match[index+1] {
+					valueStart, valueEnd = match[index], match[index+1]
+				}
+				lineCursor, line = lineAt(content, valueStart, lineCursor, line)
+				exact := string(content[valueStart:valueEnd])
+				// Older grand reports may hash the full match, including its delimiters.
+				if exclusions.excludesMatch(relativePath, exact) ||
+					((valueStart != match[0] || valueEnd != match[1]) &&
+						exclusions.excludesMatch(relativePath, string(content[match[0]:match[1]]))) {
 					if mode == modeJSON {
 						if err := output.json(finding{
 							Type:  "excluded",
@@ -304,17 +315,13 @@ func lineAt(content []byte, offset, cursor, line int) (int, int) {
 	for cursor < offset {
 		switch content[cursor] {
 		case '\r':
-			line++
-			cursor++
-			if cursor < offset && content[cursor] == '\n' {
-				cursor++
+			if cursor+1 == len(content) || content[cursor+1] != '\n' {
+				line++
 			}
 		case '\n':
 			line++
-			cursor++
-		default:
-			cursor++
 		}
+		cursor++
 	}
 	return cursor, line
 }

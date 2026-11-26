@@ -154,6 +154,10 @@ In an `(allowed)` value with wildcards, each `*` matches one or more nonwhitespa
 literal, and the pattern must match the complete detected value. For example, `*@example.com` allows
 a nonempty, whitespace-free local part at `example.com`. It rejects an empty local part or one containing spaces.
 
+In a `(regexp)` rule, wrap the part to report in a named capture `(?P<value>...)` when the expression also consumes
+delimiters. A nonempty `value` capture supplies the reported text and line, and the text used for `allowed` checks and
+exclusions. An absent or empty capture uses the full match. Existing exclusions that hash the full match still apply.
+
 ## Output
 
 Set `CYBER_FERRET_SILENT_MODE=true` to print only findings, warnings, errors, and quick-mode finding hints or
