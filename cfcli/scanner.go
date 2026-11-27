@@ -45,12 +45,24 @@ type listPathEvent struct {
 // scanResult summarizes one scan pass.
 //
 // found is true when at least one match survived both the dictionary allowed
-// list and the grand-report exclusions. scannedCount counts the files that were
-// read, so it excludes files skipped by a path exclusion or a read error, and in
-// quick mode it stops at the file holding the first finding.
+// list and the grand-report exclusions. scannedCount counts files whose content
+// was scanned. It excludes files skipped by a path exclusion or read error.
+// In quick mode it stops at the file holding the first finding.
 type scanResult struct {
 	found        bool
 	scannedCount int
+}
+
+// A scan target reads a working-tree file or carries the added blocks from a Git patch.
+type scanTarget struct {
+	relativePath string
+	filePath     string
+	blocks       []scanBlock
+}
+
+type scanBlock struct {
+	firstLine int
+	content   []byte
 }
 
 func scanFiles(
@@ -104,16 +116,33 @@ func scanFilesConfigured(
 		return scanResult{}, fmt.Errorf("resolve scan root %q: %w", root, err)
 	}
 	absoluteRoot = filepath.Clean(absoluteRoot)
-	foundAny := false
-	scannedCount := 0
-	emittedPathExclusions := make(map[string]struct{})
-	emittedFolders := make(map[string]struct{})
+	targets := make([]scanTarget, 0, len(files))
 	for _, path := range files {
 		relativePath, err := filepath.Rel(absoluteRoot, path)
 		if err != nil {
 			return scanResult{}, fmt.Errorf("make path %q relative to %q: %w", path, root, err)
 		}
-		relativePath = filepath.ToSlash(relativePath)
+		targets = append(targets, scanTarget{relativePath: filepath.ToSlash(relativePath), filePath: path})
+	}
+	return scanTargets(root, targets, loaded, mode, exclusions, verbose, printDetails, output, errors)
+}
+
+func scanTargets(
+	root string,
+	targets []scanTarget,
+	loaded dictionary,
+	mode scanMode,
+	exclusions exclusionSet,
+	verbose bool,
+	printDetails bool,
+	output, errors *lineOutput,
+) (scanResult, error) {
+	foundAny := false
+	scannedCount := 0
+	emittedPathExclusions := make(map[string]struct{})
+	emittedFolders := make(map[string]struct{})
+	for _, target := range targets {
+		relativePath := target.relativePath
 		excludedPaths := exclusions.excludedPaths(relativePath)
 		if verbose {
 			excludedPathSet := make(map[string]struct{}, len(excludedPaths))
@@ -174,119 +203,126 @@ func scanFilesConfigured(
 			}
 			continue
 		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			if writeErr := errors.text("Cannot read file %q: %v", path, err); writeErr != nil {
-				return scanResult{}, fmt.Errorf("write file-read warning: %w", writeErr)
+		blocks := target.blocks
+		if target.filePath != "" {
+			content, err := os.ReadFile(target.filePath)
+			if err != nil {
+				if writeErr := errors.text("Cannot read file %q: %v", target.filePath, err); writeErr != nil {
+					return scanResult{}, fmt.Errorf("write file-read warning: %w", writeErr)
+				}
+				continue
 			}
-			continue
+			blocks = []scanBlock{{firstLine: 1, content: content}}
 		}
 		scannedCount++
-		extension := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
+		extension := strings.ToLower(strings.TrimPrefix(filepath.Ext(relativePath), "."))
 		findingCounts := make(map[string]int)
 
-		for _, currentSignature := range loaded.signatures {
-			if _, excluded := currentSignature.excludedExtensions[extension]; excluded {
-				continue
-			}
-			if findingCounts[currentSignature.key] >= maxFindingsPerSignaturePerFile {
-				continue
-			}
-			matchLimit := maxFindingsPerSignaturePerFile - findingCounts[currentSignature.key]
-			if mode == modeQuick {
-				matchLimit = 1
-			}
-			lineCursor := 0
-			line := 1
-			findMatches := currentSignature.expression.FindAllIndex
-			if currentSignature.valueGroup > 0 {
-				findMatches = currentSignature.expression.FindAllSubmatchIndex
-			}
-			matches := findMatches(content, matchLimit)
-			for matchIndex := 0; ; matchIndex++ {
-				if matchIndex == len(matches) {
-					if len(matches) < matchLimit {
-						break
-					}
-					// Keep the original input so anchors and word boundaries retain their meaning.
-					// Grow only when earlier matches were suppressed.
-					matchLimit *= 2
-					matches = findMatches(content, matchLimit)
-					if matchIndex == len(matches) {
-						break
-					}
-				}
-				match := matches[matchIndex]
-				valueStart, valueEnd := match[0], match[1]
-				if index := 2 * currentSignature.valueGroup; index > 0 && match[index] >= 0 && match[index] < match[index+1] {
-					valueStart, valueEnd = match[index], match[index+1]
-				}
-				lineCursor, line = lineAt(content, valueStart, lineCursor, line)
-				exact := string(content[valueStart:valueEnd])
-				// Older grand reports may hash the full match, including its delimiters.
-				if exclusions.excludesMatch(relativePath, exact) ||
-					((valueStart != match[0] || valueEnd != match[1]) &&
-						exclusions.excludesMatch(relativePath, string(content[match[0]:match[1]]))) {
-					if mode == modeJSON {
-						if err := output.json(finding{
-							Type:  "excluded",
-							Key:   currentSignature.key,
-							Found: exact,
-							Line:  line,
-							File:  relativePath,
-						}); err != nil {
-							return scanResult{}, fmt.Errorf("write excluded finding: %w", err)
-						}
-					}
+		for _, block := range blocks {
+			content := block.content
+			for _, currentSignature := range loaded.signatures {
+				if _, excluded := currentSignature.excludedExtensions[extension]; excluded {
 					continue
 				}
-				if loaded.isAllowed(exact) {
-					if mode == modeJSON {
-						if err := output.json(finding{
-							Type:  "allowed",
-							Key:   currentSignature.key,
-							Found: exact,
-							Line:  line,
-							File:  relativePath,
-						}); err != nil {
-							return scanResult{}, fmt.Errorf("write allowed finding: %w", err)
-						}
-					}
+				if findingCounts[currentSignature.key] >= maxFindingsPerSignaturePerFile {
 					continue
 				}
-				foundAny = true
-				findingCounts[currentSignature.key]++
-				event := newFinding(currentSignature.key, exact, line, relativePath)
+				matchLimit := maxFindingsPerSignaturePerFile - findingCounts[currentSignature.key]
 				if mode == modeQuick {
-					if err := output.json(event); err != nil {
-						return scanResult{}, fmt.Errorf("write quick finding: %w", err)
-					}
-					if printDetails {
-						commands, err := formatExcludeCommands(root, event)
-						if err != nil {
-							return scanResult{}, fmt.Errorf("format quick exclusion commands: %w", err)
+					matchLimit = 1
+				}
+				lineCursor := 0
+				line := block.firstLine
+				findMatches := currentSignature.expression.FindAllIndex
+				if currentSignature.valueGroup > 0 {
+					findMatches = currentSignature.expression.FindAllSubmatchIndex
+				}
+				matches := findMatches(content, matchLimit)
+				for matchIndex := 0; ; matchIndex++ {
+					if matchIndex == len(matches) {
+						if len(matches) < matchLimit {
+							break
 						}
-						for _, command := range commands {
-							if err := output.text("%s: %s", command.Label, command.Command); err != nil {
-								return scanResult{}, fmt.Errorf(
-									"write %s quick exclusion command: %w",
-									command.Label,
-									err,
-								)
+						// Keep the original input so anchors and word boundaries retain their meaning.
+						// Grow only when earlier matches were suppressed.
+						matchLimit *= 2
+						matches = findMatches(content, matchLimit)
+						if matchIndex == len(matches) {
+							break
+						}
+					}
+					match := matches[matchIndex]
+					valueStart, valueEnd := match[0], match[1]
+					if index := 2 * currentSignature.valueGroup; index > 0 && match[index] >= 0 && match[index] < match[index+1] {
+						valueStart, valueEnd = match[index], match[index+1]
+					}
+					lineCursor, line = lineAt(content, valueStart, lineCursor, line, target.filePath != "")
+					exact := string(content[valueStart:valueEnd])
+					// Older grand reports may hash the full match, including its delimiters.
+					if exclusions.excludesMatch(relativePath, exact) ||
+						((valueStart != match[0] || valueEnd != match[1]) &&
+							exclusions.excludesMatch(relativePath, string(content[match[0]:match[1]]))) {
+						if mode == modeJSON {
+							if err := output.json(finding{
+								Type:  "excluded",
+								Key:   currentSignature.key,
+								Found: exact,
+								Line:  line,
+								File:  relativePath,
+							}); err != nil {
+								return scanResult{}, fmt.Errorf("write excluded finding: %w", err)
 							}
 						}
-					} else if err := output.text(
-						"To print exclusion commands, run cfcli with --mode=quick --print=details.",
-					); err != nil {
-						return scanResult{}, fmt.Errorf("write quick exclusion hint: %w", err)
+						continue
 					}
-					return scanResult{found: true, scannedCount: scannedCount}, nil
-				}
-				if err := output.json(event); err != nil {
-					return scanResult{}, fmt.Errorf("write JSON finding: %w", err)
-				}
-				if findingCounts[currentSignature.key] == maxFindingsPerSignaturePerFile {
-					break
+					if loaded.isAllowed(exact) {
+						if mode == modeJSON {
+							if err := output.json(finding{
+								Type:  "allowed",
+								Key:   currentSignature.key,
+								Found: exact,
+								Line:  line,
+								File:  relativePath,
+							}); err != nil {
+								return scanResult{}, fmt.Errorf("write allowed finding: %w", err)
+							}
+						}
+						continue
+					}
+					foundAny = true
+					findingCounts[currentSignature.key]++
+					event := newFinding(currentSignature.key, exact, line, relativePath)
+					if mode == modeQuick {
+						if err := output.json(event); err != nil {
+							return scanResult{}, fmt.Errorf("write quick finding: %w", err)
+						}
+						if printDetails {
+							commands, err := formatExcludeCommands(root, event)
+							if err != nil {
+								return scanResult{}, fmt.Errorf("format quick exclusion commands: %w", err)
+							}
+							for _, command := range commands {
+								if err := output.text("%s: %s", command.Label, command.Command); err != nil {
+									return scanResult{}, fmt.Errorf(
+										"write %s quick exclusion command: %w",
+										command.Label,
+										err,
+									)
+								}
+							}
+						} else if err := output.text(
+							"To print exclusion commands, run cfcli with --mode=quick --print=details.",
+						); err != nil {
+							return scanResult{}, fmt.Errorf("write quick exclusion hint: %w", err)
+						}
+						return scanResult{found: true, scannedCount: scannedCount}, nil
+					}
+					if err := output.json(event); err != nil {
+						return scanResult{}, fmt.Errorf("write JSON finding: %w", err)
+					}
+					if findingCounts[currentSignature.key] == maxFindingsPerSignaturePerFile {
+						break
+					}
 				}
 			}
 		}
@@ -306,16 +342,16 @@ func newFinding(key, exact string, line int, relativePath string) finding {
 }
 
 // lineAt advances from cursor to offset over content and reports the 1-based
-// number of the line holding offset. LF, CRLF, and a lone CR each end one line.
+// number of the line holding offset. Git patch coordinates count LF and CRLF.
+// Standalone file scans also count lone CR.
 //
-// Calls have to walk content forward: cursor and line come from the previous call
-// on the same content, or from 0 and 1 at the start, and offset must not be
-// before cursor. The returned cursor is offset, ready to be passed back.
-func lineAt(content []byte, offset, cursor, line int) (int, int) {
+// Start with cursor 0 and the first source line of content. Pass the returned
+// cursor and line to the next call on the same content with a later offset.
+func lineAt(content []byte, offset, cursor, line int, countLoneCR bool) (int, int) {
 	for cursor < offset {
 		switch content[cursor] {
 		case '\r':
-			if cursor+1 == len(content) || content[cursor+1] != '\n' {
+			if countLoneCR && (cursor+1 == len(content) || content[cursor+1] != '\n') {
 				line++
 			}
 		case '\n':

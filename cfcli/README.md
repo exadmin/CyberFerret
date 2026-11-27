@@ -45,6 +45,16 @@ Restrict either mode to a staged-file list:
 ./cfcli --mode=json /path/to/repository /path/to/staged-files.txt
 ```
 
+Scan the additions-only Git patch produced by the commit hook:
+
+```shell
+./cfcli --mode=quick /path/to/repository /path/to/diff-no-removed-lines.patch
+```
+
+The filename `diff-no-removed-lines.patch` identifies the patch when you pass it as the second positional
+argument. The scanner reads the destination path from the file header and the line range from the hunk header.
+Findings and file exclusions use the staged file paths.
+
 Report each folder and file immediately before the scanner processes it:
 
 ```shell

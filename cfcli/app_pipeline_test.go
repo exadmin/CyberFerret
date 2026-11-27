@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,6 +254,73 @@ func TestRunWithDependenciesUsesNamedValueCaptureForEmailFindings(t *testing.T) 
 				t.Fatalf("JSON events = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestRunWithDependenciesReportsGitPatchSourceLocation(t *testing.T) {
+	root := t.TempDir()
+	patch := writeTestFile(t, root, "diff-no-removed-lines.patch",
+		"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1,1 @@\n+START\n"+
+			"diff --git a/old.md \"b/docs/r\\303\\251 name.md\"\n--- a/old.md\n+++ \"b/docs/r\\303\\251 name.md\"\n"+
+			"@@ -0,0 +1,1 @@\n+END\n@@ -1048,0 +1050,2 @@ HEADER-DECOY\n"+
+			"+BEGIN\r\n+prefix\rFLAGGED\n\\ No newline at end of file\n")
+	dependencies := testAppDependencies(t, `CROSS(regexp)=START\\nEND|END\\nBEGIN`+"\n"+
+		"HEADER=HEADER-DECOY\n"+`FLAG(regexp)=FLAGGED\\z`+"\n", "test-password")
+	var stdout, stderr bytes.Buffer
+
+	exitCode := runWithDependencies(context.Background(), []string{"--mode=quick", root, patch},
+		&stdout, &stderr, dependencies)
+
+	want := `JSON: {"type":"found","key":"FLAG","found":"FLAGGED","line":1051,"file":"docs/ré name.md"}`
+	if exitCode != exitFindings || stderr.Len() != 0 || !strings.Contains(stdout.String(), want) {
+		t.Fatalf("exit code = %d, stdout = %q, stderr = %q, want exit %d, event %s, and empty stderr",
+			exitCode, stdout.String(), stderr.String(), exitFindings, want)
+	}
+}
+
+func TestRunWithDependenciesAppliesSourceExclusionsToGitPatch(t *testing.T) {
+	root := t.TempDir()
+	var contents strings.Builder
+	for _, path := range []string{"ignored.txt", "docs/notes.md", "docs/suppressed.txt", "docs/visible.txt"} {
+		fmt.Fprintf(&contents, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -6,0 +7,1 @@\n+PATCH-MATCH\n",
+			path, path, path, path)
+	}
+	patch := writeTestFile(t, root, "diff-no-removed-lines.patch", contents.String())
+	writeGrandReport(t, root, `{"exclusions":[{"t-hash":"00000000","f-hash":"`+testSHA256("ignored.txt")+
+		`"},{"t-hash":"`+testSHA256("PATCH-MATCH")+`","f-hash":"`+testSHA256("docs/suppressed.txt")+`"}]}`)
+	dependencies := testAppDependencies(t, "TOKEN=PATCH-MATCH\nTOKEN(exclude-ext)=md\n", "test-password")
+	var stdout, stderr bytes.Buffer
+
+	exitCode := runWithDependencies(context.Background(), []string{root, patch}, &stdout, &stderr, dependencies)
+
+	var events []string
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if strings.HasPrefix(line, "JSON: ") {
+			events = append(events, line)
+		}
+	}
+	want := `JSON: {"type":"excluded","file":"ignored.txt"}` + "\n" +
+		`JSON: {"type":"excluded","key":"TOKEN","found":"PATCH-MATCH","line":7,"file":"docs/suppressed.txt"}` + "\n" +
+		`JSON: {"type":"found","key":"TOKEN","found":"PATCH-MATCH","line":7,"file":"docs/visible.txt"}`
+	if got := strings.Join(events, "\n"); exitCode != exitFindings || stderr.Len() != 0 || got != want {
+		t.Fatalf("exit code = %d, stderr = %q, events = %q, want exit %d, empty stderr, and events %q",
+			exitCode, stderr.String(), got, exitFindings, want)
+	}
+}
+
+func TestRunWithDependenciesRejectsTruncatedGitPatch(t *testing.T) {
+	root := t.TempDir()
+	patch := writeTestFile(t, root, "diff-no-removed-lines.patch",
+		"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+FIRST\n")
+	dependencies := testAppDependencies(t, "VERSION=1.0\n", "test-password")
+	var stdout, stderr bytes.Buffer
+
+	exitCode := runWithDependencies(context.Background(), []string{root, patch},
+		&stdout, &stderr, dependencies)
+
+	want := "patch ended with 1 added lines left in the hunk"
+	if exitCode != exitFailure || !strings.Contains(stderr.String(), want) {
+		t.Fatalf("exit code = %d, stderr = %q, want exit %d and %q", exitCode, stderr.String(), exitFailure, want)
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -16,8 +17,8 @@ const (
 	modeJSON  scanMode = "json"
 )
 
-// options holds a parsed command line. listPath is nil unless a second
-// positional argument named a file listing the paths to scan. printDetails
+// options holds a parsed command line. The optional second positional argument
+// names a file list or the commit hook's additions-only Git patch. printDetails
 // takes effect only in modeQuick; [runWithDependencies] warns when another mode
 // is in force.
 type options struct {
@@ -26,6 +27,7 @@ type options struct {
 	verbose      bool
 	root         string
 	listPath     *string
+	gitPatchPath string
 }
 
 // usageError reports a positional argument count other than the one or two
@@ -37,9 +39,8 @@ func (e *usageError) Error() string {
 	return "invalid argument count"
 }
 
-// parseOptions reads the leading --mode, --print, and --verbose flags, then the
-// positional arguments: the root to scan and, optionally, a file listing the
-// paths to scan. The mode defaults to modeJSON.
+// parseOptions reads leading flags, the scan root, and an optional input path.
+// The base name identifies the commit hook's Git patch. The mode defaults to modeJSON.
 //
 // The flags may appear in any order but not after a positional argument, and an
 // unrecognized flag value is rejected. A positional count other than one or two
@@ -89,7 +90,11 @@ parseLeadingOptions:
 	}
 	parsed.root = args[0]
 	if len(args) == 2 {
-		parsed.listPath = &args[1]
+		if filepath.Base(args[1]) == additionsPatchName {
+			parsed.gitPatchPath = args[1]
+		} else {
+			parsed.listPath = &args[1]
+		}
 	}
 	return parsed, nil
 }

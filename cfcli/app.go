@@ -148,22 +148,30 @@ func runWithDependencies(
 	}
 
 	exclusions := loadExclusions(parsed.root, errorOutput)
-	files, err := selectFiles(ctx, parsed.root, parsed.listPath)
-	if err != nil {
-		writeFatal(errorOutput, "%v", err)
-		return exitFailure
+	var result scanResult
+	if parsed.gitPatchPath != "" {
+		var targets []scanTarget
+		targets, err = readGitPatch(parsed.gitPatchPath)
+		if err != nil {
+			writeFatal(errorOutput, "Cannot read Git patch %q: %v", parsed.gitPatchPath, err)
+			return exitFailure
+		}
+		result, err = scanTargets(
+			parsed.root, targets, loaded, parsed.mode, exclusions, parsed.verbose && !silent,
+			parsed.printDetails, output, errorOutput,
+		)
+	} else {
+		var files []string
+		files, err = selectFiles(ctx, parsed.root, parsed.listPath)
+		if err != nil {
+			writeFatal(errorOutput, "%v", err)
+			return exitFailure
+		}
+		result, err = scanFilesConfigured(
+			parsed.root, files, loaded, parsed.mode, exclusions, parsed.verbose && !silent,
+			parsed.printDetails, output, errorOutput,
+		)
 	}
-	result, err := scanFilesConfigured(
-		parsed.root,
-		files,
-		loaded,
-		parsed.mode,
-		exclusions,
-		parsed.verbose && !silent,
-		parsed.printDetails,
-		output,
-		errorOutput,
-	)
 	if err != nil {
 		writeFatal(errorOutput, "Cannot scan files: %v", err)
 		return exitFailure
@@ -187,7 +195,7 @@ func writeHelp(output *lineOutput) error {
 	lines := []string{
 		"Usage:",
 		"  cfcli [--mode=quick|--mode=json] [--print=details] [--verbose=true|--verbose=false] " +
-			"FOLDER_PATH [PATH_TO_LIST_OF_FILES]",
+			"FOLDER_PATH [PATH_TO_LIST_OF_FILES | PATH_TO_PATCH]",
 		"  cfcli exclude <add|remove> FOLDER_PATH JSON_OBJECT",
 		"  cfcli exclude FOLDER_PATH JSON_OBJECT",
 		"",
@@ -202,6 +210,7 @@ func writeHelp(output *lineOutput) error {
 		"Arguments and options:",
 		"  FOLDER_PATH              Git repository root to scan or update.",
 		"  PATH_TO_LIST_OF_FILES    Optional file with Git-relative paths to scan, one path per line.",
+		"  PATH_TO_PATCH            An additions-only Git patch named " + additionsPatchName + ".",
 		"  --mode=json              Scan all selected files and print findings as JSON. " +
 			"This is the default.",
 		"  --mode=quick             Stop after the first non-allowed finding.",

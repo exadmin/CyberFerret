@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestParseOptions(t *testing.T) {
 	tests := []struct {
@@ -11,10 +14,15 @@ func TestParseOptions(t *testing.T) {
 		wantVerbose bool
 		wantRoot    string
 		wantList    string
+		wantPatch   string
 		wantErr     bool
 	}{
 		{name: "default JSON", args: []string{"root"}, wantMode: modeJSON, wantRoot: "root"},
 		{name: "default JSON with list", args: []string{"root", "list"}, wantMode: modeJSON, wantRoot: "root", wantList: "list"},
+		{name: "Git patch by name", args: []string{"root", "diff-no-removed-lines.patch"}, wantMode: modeJSON, wantRoot: "root", wantPatch: "diff-no-removed-lines.patch"},
+		{name: "Git patch under a directory", args: []string{"--mode=quick", "root", filepath.Join("tmp", "diff-no-removed-lines.patch")},
+			wantMode: modeQuick, wantRoot: "root", wantPatch: filepath.Join("tmp", "diff-no-removed-lines.patch")},
+		{name: "other patch name uses file list", args: []string{"root", "diff.patch"}, wantMode: modeJSON, wantRoot: "root", wantList: "diff.patch"},
 		{name: "quick", args: []string{"--mode=quick", "root"}, wantMode: modeQuick, wantRoot: "root"},
 		{name: "explicit JSON", args: []string{"--mode=json", "root", "list"}, wantMode: modeJSON, wantRoot: "root", wantList: "list"},
 		{name: "verbose", args: []string{"--verbose=true", "root"}, wantMode: modeJSON, wantVerbose: true, wantRoot: "root"},
@@ -61,6 +69,9 @@ func TestParseOptions(t *testing.T) {
 				}
 			} else if got.listPath == nil || *got.listPath != test.wantList {
 				t.Fatalf("listPath = %v, want %q", got.listPath, test.wantList)
+			}
+			if got.gitPatchPath != test.wantPatch {
+				t.Fatalf("gitPatchPath = %q, want %q", got.gitPatchPath, test.wantPatch)
 			}
 		})
 	}
