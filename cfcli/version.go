@@ -5,7 +5,7 @@ import (
 	"io"
 )
 
-const appVersion = "2.2.2"
+const appVersion = "2.2.3"
 
 func writeAppVersion(output io.Writer) error {
 	_, err := fmt.Fprintf(output, "TEXT: CyberFerret CLI, version %s\n", appVersion)

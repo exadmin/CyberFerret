@@ -1,4 +1,4 @@
-# Cyber Ferret, v2.2.2
+# Cyber Ferret, v2.2.3
 [<img src="./docs/cyber-ferret.jpg">]()
 
 Scans locally cloned Git-repository for different pre-defined signatures (supporting RegExp and other rules).
@@ -84,7 +84,7 @@ value in the root `pom.xml`, and the tag must not already exist.
 1. Set the release version in the root `pom.xml`:
 
    ```xml
-   <revision>2.2.2</revision>
+   <revision>VERSION</revision>
    ```
 
 2. Verify both applications from the repository root:
@@ -100,8 +100,8 @@ value in the root `pom.xml`, and the tag must not already exist.
 3. Commit and push the version change. Create the matching tag from the commit that you want to release:
 
    ```shell
-   git tag v2.2.2
-   git push origin v2.2.2
+   git tag vVERSION
+   git push origin vVERSION
    ```
 
 The `Release CyberFerret` workflow publishes one GitHub Release containing CLI binaries and platform-specific JavaFX
