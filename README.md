@@ -33,6 +33,10 @@ Other base features are supported:
 The native `cfcli` command uses Git to select files for scanning. The JavaFX application delegates scanning and
 dictionary management to this command.
 
+For full-repository scans, `cfcli` stores the encrypted result in `.qubership/cfcli-last-scan.json` and reuses it
+when the repository state, dictionary version, and scan options match. See the
+[full scan cache reference](cfcli/README.md#full-scan-cache).
+
 # Scanning procedure
 CyberFerret scans tracked files and untracked files that Git does not ignore. This includes newly created source files
 that have not been added to Git yet.

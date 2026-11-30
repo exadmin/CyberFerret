@@ -60,6 +60,13 @@ func selectFiles(ctx context.Context, rootArg string, listArg *string) ([]string
 
 	selected := make(map[string]struct{}, len(candidates))
 	for relativePath := range candidates {
+		if listArg == nil && filepath.Dir(relativePath) == ".qubership" {
+			name := filepath.Base(relativePath)
+			temporary, _ := filepath.Match(scanCacheTempPattern, name)
+			if name == scanCacheName || temporary {
+				continue
+			}
+		}
 		absolutePath := filepath.Join(root, relativePath)
 		fileInfo, err := os.Lstat(absolutePath)
 		if err != nil || !fileInfo.Mode().IsRegular() {

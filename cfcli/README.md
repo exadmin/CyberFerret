@@ -67,6 +67,24 @@ defaults to `false` and accepts only `true` or `false`. The optional list contai
 relative to `FOLDER_PATH`. Empty lines and duplicate paths are ignored. Absolute paths and paths that escape
 `FOLDER_PATH` are rejected.
 
+## Full scan cache
+
+When you pass only the repository path, `cfcli` saves the result of a successful scan to
+`.qubership/cfcli-last-scan.json` in that repository. This applies to both JSON and quick mode. Scans that take a
+file list or a Git patch bypass this cache.
+
+A cache hit requires the same Git `HEAD`, dictionary version, CLI version, and effective scan options.
+`cfcli` also checks the contents of the selected working-tree files and `.qubership/grand-report.json`, so local
+edits, new untracked files, and changed exclusions can invalidate the cache. On a hit, `cfcli` replays the saved
+scan output and returns the original exit code without matching signatures again.
+
+The `result` field uses the same AES-256-CBC encryption, initialization vector, PKCS#7 padding, and Base64 encoding
+as the dictionary. It uses the same key derived from `CYBER_FERRET_PASSWORD`. The `integrity` field authenticates
+the encrypted result and its metadata.
+
+If the cache is missing, the inputs change, or the cached result fails to verify or decrypt, `cfcli` scans again.
+After a successful scan, it replaces the cache file atomically.
+
 ## Manage exclusions
 
 Use an explicit operation to add or remove an exclusion:
@@ -227,16 +245,16 @@ matches. With verbose enabled, it does report full path exclusions after their `
 as findings and cause exit code `2`. If a match is both allowed and excluded, only the `excluded` event is emitted.
 
 `found` contains the complete exact match, and `line` is the one-based number of the line containing the match. JSON
-mode does not print the selected paths. Unless silent mode is enabled, after the dictionary version, both modes print
-`TEXT: Scanning is in progress. Please wait.`. After scanning, both modes print `TEXT: Total files scanned N` and
-`TEXT: Scanning is finished in S.SSS seconds.`. `N` excludes files skipped after read errors or full grand-report
-exclusions. In quick mode, it includes the file with the first finding and excludes files that were not visited after
-the stop.
+mode does not print the selected paths by default. After the dictionary version, `cfcli` prints
+`TEXT: Scanning is in progress. Please wait.` for a new scan or `TEXT: Using the cached scan result.` for a cache hit.
+Both print `TEXT: Total files scanned N` and `TEXT: Scanning is finished in S.SSS seconds.` at the end. Silent mode
+suppresses these status lines. `N` excludes files skipped after read errors or full grand-report exclusions. In quick
+mode, it includes the file with the first finding and excludes files that were not visited after the stop.
 
 Exit codes are:
 
 - `0`: The scan completes without findings, or the `exclude` command succeeds.
-- `1`: Arguments, cache access, password lookup, decryption, or another runtime operation fails.
+- `1`: Arguments, dictionary cache access, password lookup, dictionary decryption, or another runtime operation fails.
 - `2`: At least one non-allowed match is found.
 - `3`: A dictionary expression is incompatible with Go RE2.
 

@@ -26,6 +26,29 @@ func decryptDictionary(ciphertext []byte, password string) ([]byte, error) {
 	if password == "" {
 		return nil, fmt.Errorf("Dictionary password environment variable CYBER_FERRET_PASSWORD is not set")
 	}
+	block, err := aes.NewCipher(dictionaryKey(password))
+	if err != nil {
+		return nil, fmt.Errorf("create AES cipher: %w", err)
+	}
+	return decryptDictionaryFormat(ciphertext, block)
+}
+
+func dictionaryKey(password string) []byte {
+	return deriveKey([]byte(password), []byte("bsd87918hediu"), 65536, 32)
+}
+
+func encryptDictionaryFormat(plaintext []byte, block cipher.Block) string {
+	paddingLength := aes.BlockSize - len(plaintext)%aes.BlockSize
+	padded := make([]byte, len(plaintext)+paddingLength)
+	copy(padded, plaintext)
+	for i := len(plaintext); i < len(padded); i++ {
+		padded[i] = byte(paddingLength)
+	}
+	cipher.NewCBCEncrypter(block, dictionaryIV).CryptBlocks(padded, padded)
+	return base64.StdEncoding.EncodeToString(padded)
+}
+
+func decryptDictionaryFormat(ciphertext []byte, block cipher.Block) ([]byte, error) {
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(ciphertext)))
 	if err != nil {
 		return nil, fmt.Errorf("decode dictionary Base64: %w", err)
@@ -34,11 +57,6 @@ func decryptDictionary(ciphertext []byte, password string) ([]byte, error) {
 		return nil, fmt.Errorf("encrypted dictionary length must be a positive multiple of AES block size")
 	}
 
-	key := deriveKey([]byte(password), []byte("bsd87918hediu"), 65536, 32)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("create AES cipher: %w", err)
-	}
 	plaintext := make([]byte, len(decoded))
 	cipher.NewCBCDecrypter(block, dictionaryIV).CryptBlocks(plaintext, decoded)
 	plaintext, err = removePKCS7Padding(plaintext, aes.BlockSize)

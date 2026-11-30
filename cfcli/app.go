@@ -142,14 +142,16 @@ func runWithDependencies(
 		now = time.Now
 	}
 	startedAt := now()
-	if err := information.text("Scanning is in progress. Please wait."); err != nil {
-		writeFatal(errorOutput, "Cannot write scanning progress: %v", err)
-		return exitFailure
+	if parsed.gitPatchPath != "" || parsed.listPath != nil {
+		if err := information.text("Scanning is in progress. Please wait."); err != nil {
+			writeFatal(errorOutput, "Cannot write scanning progress: %v", err)
+			return exitFailure
+		}
 	}
 
-	exclusions := loadExclusions(parsed.root, errorOutput)
 	var result scanResult
 	if parsed.gitPatchPath != "" {
+		exclusions := loadExclusions(parsed.root, errorOutput)
 		var targets []scanTarget
 		targets, err = readGitPatch(parsed.gitPatchPath)
 		if err != nil {
@@ -160,7 +162,10 @@ func runWithDependencies(
 			parsed.root, targets, loaded, parsed.mode, exclusions, parsed.verbose && !silent,
 			parsed.printDetails, output, errorOutput,
 		)
+	} else if parsed.listPath == nil {
+		result, err = scanRepository(ctx, parsed, loaded, password, output, errorOutput, information, stdout, stderr)
 	} else {
+		exclusions := loadExclusions(parsed.root, errorOutput)
 		var files []string
 		files, err = selectFiles(ctx, parsed.root, parsed.listPath)
 		if err != nil {
