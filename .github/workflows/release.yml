@@ -21,7 +21,7 @@ concurrency:
 jobs:
   prepare:
     name: Prepare release tag
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux]
     timeout-minutes: 10
     permissions:
       contents: write
@@ -62,7 +62,7 @@ jobs:
   build-cli:
     name: Build CF CLI
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     permissions:
       contents: read
@@ -148,16 +148,16 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: ubuntu-latest
+          - runner: linux
             platform: linux
             archive: tar.gz
-          - runner: macos-latest
+          - runner: macOS
             platform: macos
             archive: tar.gz
-          - runner: windows-latest
+          - runner: windows
             platform: windows
             archive: zip
-    runs-on: ${{ matrix.runner }}
+    runs-on: [self-hosted, "${{ matrix.runner }}"]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -232,7 +232,7 @@ jobs:
       - prepare
       - build-cli
       - build-fx
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux]
     timeout-minutes: 10
     permissions:
       actions: read
