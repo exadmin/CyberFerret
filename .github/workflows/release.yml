@@ -21,7 +21,7 @@ concurrency:
 jobs:
   prepare:
     name: Prepare release tag
-    runs-on: [self-hosted, linux]
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 10
     permissions:
       contents: write
@@ -35,40 +35,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           RELEASE_TARGET: ${{ github.sha }}
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
+          if ($env:RELEASE_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag '$env:RELEASE_TAG': expected vX.Y.Z format."
+          }
 
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag '$RELEASE_TAG': expected vX.X.X format." >&2
-            exit 1
-          fi
+          if ($env:EVENT_NAME -eq 'workflow_dispatch') {
+            gh api --method POST "repos/$env:GITHUB_REPOSITORY/git/refs" `
+              --field "ref=refs/tags/$env:RELEASE_TAG" --field "sha=$env:RELEASE_TARGET"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
-              echo "Cannot create release tag '$RELEASE_TAG': the tag already exists." >&2
-              exit 1
-            fi
-
-            gh api \
-              --method POST \
-              "repos/$GITHUB_REPOSITORY/git/refs" \
-              --field "ref=refs/tags/$RELEASE_TAG" \
-              --field "sha=$RELEASE_TARGET"
-          fi
-
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          "tag=$env:RELEASE_TAG" >> $env:GITHUB_OUTPUT
 
   build-cli:
     name: Build CF CLI
     needs: prepare
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 20
     permissions:
       contents: read
     env:
       UPX_VERSION: "5.1.1"
-      UPX_SHA256: "1ff660454227861e00772f743f66b900072116b9dc24f6ee28b97cce88a7828a"
+      UPX_SHA256: "fa5380bca4c2718547aaa0134bc0d8a7fa27e102f0ac6371573d60d1c21d64de"
     steps:
       - name: Check out the release tag
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
@@ -91,48 +81,42 @@ jobs:
         run: go vet ./...
 
       - name: Prepare release directory
-        run: mkdir --parents dist
+        run: New-Item -ItemType Directory -Force -Path dist
 
       - name: Build release binaries
         working-directory: cfcli
         env:
           CGO_ENABLED: "0"
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          build() {
-            local goos="$1"
-            local goarch="$2"
-            local extension="$3"
-            GOOS="$goos" GOARCH="$goarch" go build \
-              -trimpath -ldflags="-s -w -buildid=" \
-              -o "../dist/cfcli-${goos}-${goarch}${extension}" .
+          foreach ($os in 'linux', 'darwin', 'windows') {
+            $env:GOOS = $os
+            $extension = if ($os -eq 'windows') { '.exe' } else { '' }
+            foreach ($arch in 'amd64', 'arm64') {
+              $env:GOARCH = $arch
+              go build -trimpath -ldflags="-s -w -buildid=" -o "../dist/cfcli-$os-$arch$extension" .
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
           }
-          build linux amd64 ""
-          build linux arm64 ""
-          build darwin amd64 ""
-          build darwin arm64 ""
-          build windows amd64 ".exe"
-          build windows arm64 ".exe"
 
       - name: Install UPX
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          archive="upx-${UPX_VERSION}-amd64_linux.tar.xz"
-          url="https://github.com/upx/upx/releases/download/v${UPX_VERSION}/${archive}"
-          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/$archive" "$url"
-          echo "$UPX_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
-          tar --extract --xz --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/upx-${UPX_VERSION}-amd64_linux" >> "$GITHUB_PATH"
+          $asset = "upx-$env:UPX_VERSION-win64"
+          $archive = Join-Path $env:RUNNER_TEMP "$asset.zip"
+          Invoke-WebRequest "https://github.com/upx/upx/releases/download/v$env:UPX_VERSION/$asset.zip" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:UPX_SHA256) {
+            throw "UPX archive checksum mismatch."
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP -Force
+          Join-Path $env:RUNNER_TEMP $asset >> $env:GITHUB_PATH
 
       - name: Compress and validate binaries
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
           upx -9 dist/cfcli-windows-amd64.exe dist/cfcli-linux-amd64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           upx -t dist/cfcli-windows-amd64.exe dist/cfcli-linux-amd64
-          chmod 0755 dist/cfcli-linux-amd64
 
       - name: Upload CF CLI binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
@@ -148,16 +132,16 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: linux
+          - javafx: linux
             platform: linux
             archive: tar.gz
-          - runner: macOS
+          - javafx: mac-aarch64
             platform: macos
             archive: tar.gz
-          - runner: windows
+          - javafx: win
             platform: windows
             archive: zip
-    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -178,22 +162,20 @@ jobs:
       - name: Verify release version
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          project_version="$(mvn --batch-mode --quiet help:evaluate \
-            -Dexpression=revision \
-            -DforceStdout)"
-          tag_version="${RELEASE_TAG#v}"
-
-          if [[ "$project_version" != "$tag_version" ]]; then
-            echo "Release tag version '$tag_version' does not match pom.xml version '$project_version'." >&2
-            exit 1
-          fi
+          $projectVersion = mvn --batch-mode --quiet help:evaluate "-Dexpression=revision" "-DforceStdout" "-Dstyle.color=never"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tagVersion = $env:RELEASE_TAG.Substring(1)
+          if (($projectVersion -join "`n").Trim() -cne $tagVersion) {
+            throw "Release tag version '$tagVersion' does not match pom.xml version '$projectVersion'."
+          }
 
       - name: Test and build CyberFerret FX
-        shell: bash
-        run: mvn --batch-mode --no-transfer-progress clean package
+        env:
+          JAVAFX_PLATFORM: ${{ matrix.javafx }}
+        shell: pwsh
+        run: mvn --batch-mode --no-transfer-progress clean package "-Djavafx.platform=$env:JAVAFX_PLATFORM"
 
       - name: Prepare distribution
         env:
@@ -232,7 +214,7 @@ jobs:
       - prepare
       - build-cli
       - build-fx
-    runs-on: [self-hosted, linux]
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 10
     permissions:
       actions: read
@@ -249,12 +231,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          gh release create "$RELEASE_TAG" \
-            dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --generate-notes \
-            --title "$RELEASE_TAG"
+          $assets = Get-ChildItem -LiteralPath dist -File | ForEach-Object { $_.FullName }
+          gh release create $env:RELEASE_TAG @assets --repo $env:GITHUB_REPOSITORY `
+            --verify-tag --generate-notes --title $env:RELEASE_TAG
